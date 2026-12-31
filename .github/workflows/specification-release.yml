@@ -1,0 +1,47 @@
+name: Specification source release
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish validated specification snapshot on exact release branch
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 -I scripts/check-specification.py
+  publish:
+    if: github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'branch' && contains(fromJSON('["unstable","testing","stable"]'), github.ref_name)
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Publish immutable specification source snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          tag="source-$GITHUB_REF_NAME-$GITHUB_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then exit 1; fi
+          mkdir out
+          git archive --format=tar.gz --prefix="${GITHUB_REPOSITORY##*/}-$GITHUB_SHA/" HEAD > out/specification-source.tar.gz
+          printf '%s\n' "$GITHUB_SHA" > out/source-revision.txt
+          (cd out && sha256sum specification-source.tar.gz source-revision.txt > SHA256SUMS)
+          args=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Specification source ($GITHUB_REF_NAME)" --notes "Validated documentation/source snapshot from exact $GITHUB_REF_NAME revision $GITHUB_SHA. This repository is specification-only: no implementation, installable library or binary is claimed.")
+          if [[ "$GITHUB_REF_NAME" == stable ]]; then args+=(--latest); else args+=(--prerelease --latest=false); fi
+          gh release create "$tag" out/* "${args[@]}"
